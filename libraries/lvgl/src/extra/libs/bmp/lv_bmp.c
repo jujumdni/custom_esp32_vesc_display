@@ -135,7 +135,7 @@ static lv_res_t decoder_open(lv_img_decoder_t * decoder, lv_img_decoder_dsc_t * 
         memset(&b, 0x00, sizeof(b));
 
         lv_fs_res_t res = lv_fs_open(&b.f, dsc->src, LV_FS_MODE_RD);
-        if(res == LV_RES_OK) return LV_RES_INV;
+        if(res != LV_FS_RES_OK) return LV_RES_INV;
 
         uint8_t header[54];
         lv_fs_read(&b.f, header, 54, NULL);
