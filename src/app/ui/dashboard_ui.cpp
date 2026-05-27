@@ -14,6 +14,10 @@ extern "C" {
 #include "app/app_config.h"
 #include "app/media_control.h"
 #include "app/vesc/vesc_config_writer.h"
+#include "app/vesc/vesc_telemetry.h"
+#include "app/ble/jbd_bms_handler.h"
+#include "app/ui/pin_unlock_ui.h"
+#include "app/runtime/app_runtime.h"
 
 #include <cmath>
 
@@ -36,7 +40,6 @@ LV_IMG_DECLARE(img_bulb_on);
 namespace app {
 
 
-constexpr int kFieldWeakeningCount = 5;
 constexpr int kRotationCount = 2;
 constexpr int kLedModeCount = 3;
 constexpr int kLedColorCount = 10;
@@ -84,7 +87,7 @@ struct SettingsUi {
     
     // Bluetooth
     lv_obj_t *lbl_bt_status = nullptr;
-    lv_obj_t *sw_bt_mode = nullptr;
+    lv_obj_t *bt_mode_btns[3] = {nullptr};
     lv_obj_t *lbl_apply_status = nullptr;
 };
 
@@ -92,9 +95,10 @@ struct RuntimeState {
     int headlight_mode = HEADLIGHT_OFF;
     int bulb_enabled = 0;
     int fw_setting_index = 0;
+    int temp_throttle_amps = 0;
+    int temp_brake_amps = 0;
 };
 
-static constexpr float kFieldWeakeningAmps[kFieldWeakeningCount] = {0.0f, 5.0f, 10.0f, 15.0f, 20.0f};
 
 struct LedColor {
     uint32_t color_hex;
@@ -171,7 +175,9 @@ static void reset_settings_ui_state() {
     }
 
     g_settings.lbl_bt_status = nullptr;
-    g_settings.sw_bt_mode = nullptr;
+    for (int i = 0; i < 3; ++i) {
+        g_settings.bt_mode_btns[i] = nullptr;
+    }
     g_settings.lbl_apply_status = nullptr;
 }
 
@@ -270,12 +276,24 @@ static void settings_close_event_cb(lv_event_t *e) {
     lv_obj_del_async(win);
 }
 
-static void power_curve_slider_event_cb(lv_event_t *e) {
+static void slider_throttle_event_cb(lv_event_t *e) {
     lv_obj_t *slider = lv_event_get_target(e);
     int val = static_cast<int>(lv_slider_get_value(slider));
-    if (g_settings.lbl_power_curve_value) {
-        lv_label_set_text_fmt(g_settings.lbl_power_curve_value, "%d%%", val);
+    lv_obj_t *label = static_cast<lv_obj_t *>(lv_event_get_user_data(e));
+    if (label) {
+        lv_label_set_text_fmt(label, "%dA", val);
     }
+    g_state.temp_throttle_amps = val;
+}
+
+static void slider_brake_event_cb(lv_event_t *e) {
+    lv_obj_t *slider = lv_event_get_target(e);
+    int val = static_cast<int>(lv_slider_get_value(slider));
+    lv_obj_t *label = static_cast<lv_obj_t *>(lv_event_get_user_data(e));
+    if (label) {
+        lv_label_set_text_fmt(label, "%dA", val);
+    }
+    g_state.temp_brake_amps = val;
 }
 
 static void batt_config_event_cb(lv_event_t *e) {
@@ -322,6 +340,9 @@ static void settings_apply_event_cb(lv_event_t *e) {
         show_apply_status("Field weakening write failed", lv_palette_main(LV_PALETTE_RED));
         return;
     }
+
+    app::set_max_throttle_amps((float)g_state.temp_throttle_amps);
+    app::set_max_brake_amps((float)g_state.temp_brake_amps);
 
     if (g_settings.window == win) {
         reset_settings_ui_state();
@@ -435,56 +456,75 @@ static void create_vesc_tab(lv_obj_t *tabview) {
     lv_obj_set_flex_flow(tab, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(tab, 15, 0);
 
-    create_section_title(tab, "Power Curve");
+    create_section_title(tab, "Throttle & Brake");
 
-    lv_obj_t *pc_wrapper = lv_obj_create(tab);
-    lv_obj_remove_style_all(pc_wrapper);
-    lv_obj_set_size(pc_wrapper, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(pc_wrapper, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_gap(pc_wrapper, 0, 0);
+    // Throttle Slider
+    lv_obj_t *throttle_row = lv_obj_create(tab);
+    lv_obj_remove_style_all(throttle_row);
+    lv_obj_set_size(throttle_row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(throttle_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(throttle_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(throttle_row, 15, 0);
+    lv_obj_set_style_pad_hor(throttle_row, 10, 0);
+    lv_obj_set_style_pad_ver(throttle_row, 10, 0);
 
-    lv_obj_t *slider_cont = lv_obj_create(pc_wrapper);
-    lv_obj_remove_style_all(slider_cont);
-    lv_obj_set_size(slider_cont, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(slider_cont, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(slider_cont, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(slider_cont, 15, 0);
-    lv_obj_set_style_pad_hor(slider_cont, 10, 0);
-    lv_obj_set_style_pad_ver(slider_cont, 10, 0);
+    lv_obj_t *throttle_label = lv_label_create(throttle_row);
+    lv_label_set_text(throttle_label, "Throttle:");
+    lv_obj_set_style_text_color(throttle_label, lv_color_white(), 0);
+    lv_obj_set_width(throttle_label, 80);
 
-    lv_obj_t *slider = lv_slider_create(slider_cont);
-    lv_obj_set_width(slider, 0);
-    lv_obj_set_height(slider, 8);
-    lv_obj_set_flex_grow(slider, 1);
-    lv_slider_set_range(slider, 0, 100);
-    lv_slider_set_value(slider, 67, LV_ANIM_OFF);
-    lv_obj_set_ext_click_area(slider, 15);
-    lv_obj_set_style_bg_color(slider, lv_palette_main(LV_PALETTE_BLUE), LV_PART_KNOB);
-    lv_obj_set_style_bg_color(slider, lv_palette_darken(LV_PALETTE_GREY, 2), LV_PART_MAIN);
-    lv_obj_add_event_cb(slider, power_curve_slider_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_t *throttle_slider = lv_slider_create(throttle_row);
+    lv_obj_set_width(throttle_slider, 0);
+    lv_obj_set_height(throttle_slider, 8);
+    lv_obj_set_flex_grow(throttle_slider, 1);
+    lv_slider_set_range(throttle_slider, app::kSliderAmpsMin, app::kSliderAmpsMax);
+    lv_slider_set_value(throttle_slider, g_state.temp_throttle_amps, LV_ANIM_OFF);
+    lv_obj_set_ext_click_area(throttle_slider, 15);
+    lv_obj_set_style_bg_color(throttle_slider, lv_palette_main(LV_PALETTE_BLUE), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(throttle_slider, lv_palette_darken(LV_PALETTE_GREY, 2), LV_PART_MAIN);
 
-    g_settings.lbl_power_curve_value = lv_label_create(slider_cont);
-    lv_label_set_text(g_settings.lbl_power_curve_value, "67%");
-    lv_obj_set_style_text_font(g_settings.lbl_power_curve_value, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(g_settings.lbl_power_curve_value, lv_color_white(), 0);
-    lv_obj_set_width(g_settings.lbl_power_curve_value, 60);
-    lv_obj_set_style_text_align(g_settings.lbl_power_curve_value, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_t *lbl_throttle_val = lv_label_create(throttle_row);
+    lv_label_set_text_fmt(lbl_throttle_val, "%dA", g_state.temp_throttle_amps);
+    lv_obj_set_style_text_font(lbl_throttle_val, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(lbl_throttle_val, lv_color_white(), 0);
+    lv_obj_set_width(lbl_throttle_val, 60);
+    lv_obj_set_style_text_align(lbl_throttle_val, LV_TEXT_ALIGN_RIGHT, 0);
 
-    lv_obj_t *lbl_row = lv_obj_create(pc_wrapper);
-    lv_obj_remove_style_all(lbl_row);
-    lv_obj_set_size(lbl_row, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(lbl_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(lbl_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_left(lbl_row, 10, 0);
-    lv_obj_set_style_pad_right(lbl_row, 85, 0);
+    lv_obj_add_event_cb(throttle_slider, slider_throttle_event_cb, LV_EVENT_VALUE_CHANGED, lbl_throttle_val);
 
-    lv_obj_t *lbl_smooth = lv_label_create(lbl_row);
-    lv_label_set_text(lbl_smooth, "Smooth");
-    lv_obj_set_style_text_color(lbl_smooth, lv_palette_main(LV_PALETTE_GREY), 0);
+    // Brake Slider
+    lv_obj_t *brake_row = lv_obj_create(tab);
+    lv_obj_remove_style_all(brake_row);
+    lv_obj_set_size(brake_row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(brake_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(brake_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(brake_row, 15, 0);
+    lv_obj_set_style_pad_hor(brake_row, 10, 0);
+    lv_obj_set_style_pad_ver(brake_row, 10, 0);
 
-    lv_obj_t *lbl_aggressive = lv_label_create(lbl_row);
-    lv_label_set_text(lbl_aggressive, "Aggressive");
-    lv_obj_set_style_text_color(lbl_aggressive, lv_palette_main(LV_PALETTE_GREY), 0);
+    lv_obj_t *brake_label = lv_label_create(brake_row);
+    lv_label_set_text(brake_label, "Brake:");
+    lv_obj_set_style_text_color(brake_label, lv_color_white(), 0);
+    lv_obj_set_width(brake_label, 80);
+
+    lv_obj_t *brake_slider = lv_slider_create(brake_row);
+    lv_obj_set_width(brake_slider, 0);
+    lv_obj_set_height(brake_slider, 8);
+    lv_obj_set_flex_grow(brake_slider, 1);
+    lv_slider_set_range(brake_slider, app::kSliderAmpsMin, app::kSliderAmpsMax);
+    lv_slider_set_value(brake_slider, g_state.temp_brake_amps, LV_ANIM_OFF);
+    lv_obj_set_ext_click_area(brake_slider, 15);
+    lv_obj_set_style_bg_color(brake_slider, lv_palette_main(LV_PALETTE_RED), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(brake_slider, lv_palette_darken(LV_PALETTE_GREY, 2), LV_PART_MAIN);
+
+    lv_obj_t *lbl_brake_val = lv_label_create(brake_row);
+    lv_label_set_text_fmt(lbl_brake_val, "%dA", g_state.temp_brake_amps);
+    lv_obj_set_style_text_font(lbl_brake_val, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(lbl_brake_val, lv_color_white(), 0);
+    lv_obj_set_width(lbl_brake_val, 60);
+    lv_obj_set_style_text_align(lbl_brake_val, LV_TEXT_ALIGN_RIGHT, 0);
+
+    lv_obj_add_event_cb(brake_slider, slider_brake_event_cb, LV_EVENT_VALUE_CHANGED, lbl_brake_val);
 
     create_section_title(tab, "Battery Configuration", 10);
 
@@ -747,15 +787,31 @@ static void bt_switch_event_cb(lv_event_t *e) {
     }
 }
 
-static void bt_mode_switch_event_cb(lv_event_t *e) {
-    lv_obj_t *sw = lv_event_get_target(e);
-    bool is_on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+static void bt_mode_event_cb(lv_event_t *e) {
+    lv_obj_t *selected = lv_event_get_target(e);
+    int mode_index = -1;
 
-    if (is_on != is_vesc_tool_ble_mode()) {
-        set_vesc_tool_ble_mode(is_on);
-        // Wait briefly for UI to update then reboot to cleanly swap BLE services
-        delay(300);
-        ESP.restart();
+    constexpr int kBtModeCount = 2;
+    for (int i = 0; i < kBtModeCount; ++i) {
+        if (g_settings.bt_mode_btns[i] == selected) {
+            mode_index = i;
+            break;
+        }
+    }
+
+    if (mode_index >= 0) {
+        BluetoothMode new_mode = static_cast<BluetoothMode>(mode_index);
+        
+        if (get_bluetooth_mode() != new_mode) {
+            for (int i = 0; i < kBtModeCount; ++i) {
+                bool active = i == mode_index;
+                set_button_active_style(g_settings.bt_mode_btns[i], active);
+            }
+            
+            set_bluetooth_mode(new_mode);
+            delay(300);
+            ESP.restart();
+        }
     }
 }
 
@@ -769,26 +825,44 @@ static void create_bluetooth_tab(lv_obj_t *tabview) {
 
     create_section_title(tab, "Bluetooth Mode");
 
-    // --- VESC Tool BLE Mode Switch ---
-    lv_obj_t *row_mode = lv_obj_create(tab);
-    lv_obj_remove_style_all(row_mode);
-    lv_obj_set_size(row_mode, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row_mode, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row_mode, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    // --- Bluetooth Mode Buttons ---
+    lv_obj_t *mode_row = lv_obj_create(tab);
+    lv_obj_remove_style_all(mode_row);
+    lv_obj_set_size(mode_row, LV_PCT(100), 40);
+    lv_obj_set_flex_flow(mode_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_gap(mode_row, 10, 0);
 
-    lv_obj_t *lbl_mode = lv_label_create(row_mode);
-    lv_label_set_text(lbl_mode, "Enable VESC Tool BLE");
-    lv_obj_set_style_text_color(lbl_mode, lv_color_white(), 0);
+    constexpr int kBtModeCount = 2;
+    const char *mode_names[kBtModeCount] = {"VESC Tool", "BMS & Media"};
+    BluetoothMode current_mode = get_bluetooth_mode();
+    
+    for (int i = 0; i < kBtModeCount; ++i) {
+        g_settings.bt_mode_btns[i] = lv_btn_create(mode_row);
+        lv_obj_set_height(g_settings.bt_mode_btns[i], LV_PCT(100));
+        lv_obj_set_flex_grow(g_settings.bt_mode_btns[i], 1);
+        lv_obj_add_event_cb(g_settings.bt_mode_btns[i], bt_mode_event_cb, LV_EVENT_CLICKED, nullptr);
 
-    g_settings.sw_bt_mode = lv_switch_create(row_mode);
-    if (is_vesc_tool_ble_mode()) lv_obj_add_state(g_settings.sw_bt_mode, LV_STATE_CHECKED);
-    lv_obj_add_event_cb(g_settings.sw_bt_mode, bt_mode_switch_event_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+        lv_obj_t *label = lv_label_create(g_settings.bt_mode_btns[i]);
+        lv_label_set_text(label, mode_names[i]);
+        lv_obj_center(label);
+        
+        bool is_active = current_mode == static_cast<BluetoothMode>(i);
+        set_button_active_style(g_settings.bt_mode_btns[i], is_active);
+    }
     // ---------------------------------
 
     g_settings.lbl_bt_status = lv_label_create(tab);
     if (is_vesc_tool_ble_mode()) {
         lv_label_set_text(g_settings.lbl_bt_status, "Status: VESC BLE Active");
         lv_obj_set_style_text_color(g_settings.lbl_bt_status, lv_palette_main(LV_PALETTE_ORANGE), 0);
+    } else if (is_bms_ble_mode()) {
+        if (media_is_connected()) {
+            lv_label_set_text(g_settings.lbl_bt_status, "Status: BMS + Media Connected");
+            lv_obj_set_style_text_color(g_settings.lbl_bt_status, lv_palette_main(LV_PALETTE_GREEN), 0);
+        } else {
+            lv_label_set_text(g_settings.lbl_bt_status, "Status: BMS Active (Waiting Media)");
+            lv_obj_set_style_text_color(g_settings.lbl_bt_status, lv_palette_main(LV_PALETTE_ORANGE), 0);
+        }
     } else if (media_is_connected()) {
         lv_label_set_text(g_settings.lbl_bt_status, "Status: Connected");
         lv_obj_set_style_text_color(g_settings.lbl_bt_status, lv_palette_main(LV_PALETTE_GREEN), 0);
@@ -806,6 +880,9 @@ static void create_settings_screen() {
 
     reset_settings_ui_state();
     refresh_fw_setting_from_vesc();
+
+    g_state.temp_throttle_amps = (int)app::get_max_throttle_amps();
+    g_state.temp_brake_amps = (int)app::get_max_brake_amps();
 
     lv_obj_t *screen = lv_scr_act();
     lv_obj_t *window = lv_obj_create(screen);
@@ -970,14 +1047,44 @@ static void music_play_event_cb(lv_event_t *e) {
     }
 }
 
+static void speed_limit_unlocked_cb() {
+    // PIN was successful, disable speed limit
+    app::set_speed_limit_enabled(false);
+    app::apply_erpm_limit(*g_vesc_serial, 100000.0, true);
+    Serial.println("25km/h mode DISABLED via PIN!");
+}
+
+static void speedo_tap_event_cb(lv_event_t *e) {
+    static uint32_t last_tap_time = 0;
+    static int tap_count = 0;
+
+    uint32_t now = lv_tick_get();
+    if (now - last_tap_time > 1500) {
+        tap_count = 1;
+    } else {
+        tap_count++;
+    }
+    last_tap_time = now;
+
+    if (tap_count >= 3) {
+        tap_count = 0;
+        if (app::is_speed_limit_enabled()) {
+            app::create_pin_unlock_ui(*g_vesc_uart, *g_vesc_serial, speed_limit_unlocked_cb, [](){
+                // On Cancel, do nothing
+            });
+        }
+    }
+}
+
 void create_dashboard_ui(VescUart &uart, HardwareSerial &vesc_serial) {
     g_vesc_uart = &uart;
     g_vesc_serial = &vesc_serial;
 
     lv_obj_t *scr = lv_scr_act();
-    lv_obj_set_style_bg_color(scr, lv_palette_darken(LV_PALETTE_GREY, 3), 0);
-    lv_obj_set_style_bg_grad_color(scr, lv_color_black(), 0);
-    lv_obj_set_style_bg_grad_dir(scr, LV_GRAD_DIR_VER, 0);
+    // Solid dark background — gradient was replaced to reduce per-frame
+    // compositing cost (every dirty rect had to be blended over the gradient).
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0x1a1a1a), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(scr, lv_color_white(), 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -995,7 +1102,7 @@ void create_dashboard_ui(VescUart &uart, HardwareSerial &vesc_serial) {
     if (is_vesc_tool_ble_mode()) {
         lv_label_set_text(g_dashboard.label_wh, "0 Wh");
     } else {
-        lv_label_set_text(g_dashboard.label_wh, "142 Wh");
+        lv_label_set_text(g_dashboard.label_wh, "0 Wh");
     }
     lv_obj_set_style_text_font(g_dashboard.label_wh, &lv_font_montserrat_20, 0);
 
@@ -1067,11 +1174,15 @@ void create_dashboard_ui(VescUart &uart, HardwareSerial &vesc_serial) {
     if (is_vesc_tool_ble_mode()) {
         lv_label_set_text(g_dashboard.label_speed, "0");
     } else {
-        lv_label_set_text(g_dashboard.label_speed, "17");
+        lv_label_set_text(g_dashboard.label_speed, "0");
     }
     lv_obj_set_style_text_color(g_dashboard.label_speed, lv_color_white(), 0);
     lv_obj_set_style_text_font(g_dashboard.label_speed, &lv_font_montserrat_100, 0);
     lv_obj_set_style_text_align(g_dashboard.label_speed, LV_TEXT_ALIGN_CENTER, 0);
+    
+    // Make speedo clickable for the 3-tap action
+    lv_obj_add_flag(g_dashboard.label_speed, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_dashboard.label_speed, speedo_tap_event_cb, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *unit = lv_label_create(center_cont);
     lv_label_set_text(unit, "KM/H");
@@ -1238,8 +1349,8 @@ void create_dashboard_ui(VescUart &uart, HardwareSerial &vesc_serial) {
         lv_label_set_text(g_dashboard.label_power_w, "0W");
         lv_label_set_text(g_dashboard.label_power_a, "0.0A");
     } else {
-        lv_label_set_text(g_dashboard.label_power_w, "1342W");
-        lv_label_set_text(g_dashboard.label_power_a, "45.0A");
+        lv_label_set_text(g_dashboard.label_power_w, "0W");
+        lv_label_set_text(g_dashboard.label_power_a, "0.0A");
     }
 
     lv_obj_t *temp_cont = lv_obj_create(bot_cont);
@@ -1290,69 +1401,73 @@ void create_dashboard_ui(VescUart &uart, HardwareSerial &vesc_serial) {
             static int hour = 7;
             static int tick = 0;
 
-            if (!is_vesc_tool_ble_mode() && !is_vesc_config_write_busy() && g_vesc_uart && g_vesc_uart->getVescValues()) {
-                float erpm = g_vesc_uart->data.rpm;
-                // Speed = ERPM / (Poles/2) / GearRatio * Circumference * 60 / 1000
-                // Poles = 14 => 7
-                // Gear Ratio = 2.769
-                // Wheel Dia = 83mm => Circumference = 0.260752m
-                float speed_kmh = abs(erpm) * 0.00080715f; 
-                int speed = (int)speed_kmh;
-                if (speed < 0) speed = 0;
-                if (speed > 199) speed = 199;
-                lv_label_set_text_fmt(g_dashboard.label_speed, "%d", speed);
+            const auto& bms_data = get_jbd_bms_data();
+            int batt = bms_data.capacity_percent;
+            if (batt > 100) batt = 100;
+            if (batt < 0) batt = 0;
 
-                float volts = g_vesc_uart->data.inpVoltage;
-                float amps = g_vesc_uart->data.avgInputCurrent;
-                int power = (int)(volts * amps);
-                if (power < 0) power = 0;
-                
-                lv_label_set_text_fmt(g_dashboard.label_power_w, "%dW", power);
-                // Float formatting is often disabled in LVGL's snprintf, so we format fractionals manually
-                int amps_int = (int)amps;
-                int amps_dec = (int)(abs(amps) * 10) % 10;
-                lv_label_set_text_fmt(g_dashboard.label_power_a, "%d.%dA", amps_int, amps_dec);
+            lv_label_set_text_fmt(g_dashboard.label_batt_pct, "%d%%", batt);
+            lv_obj_set_width(g_dashboard.bar_batt_fill, (batt * 28) / 100);
 
-                // 6S Li-ion Battery (3.0V to 4.2V per cell)
-                const float VOLTAGE_MAX = 25.2f;
-                const float VOLTAGE_MIN = 18.0f;
-                int batt = (int)((volts - VOLTAGE_MIN) / (VOLTAGE_MAX - VOLTAGE_MIN) * 100);
-                if (batt > 100) batt = 100;
-                if (batt < 0) batt = 0;
+            if (batt > 50) {
+                lv_obj_set_style_bg_color(g_dashboard.bar_batt_fill, lv_color_hex(0x00FF90), 0);
+                lv_img_set_src(g_dashboard.img_batt_icon, &img_battery_green);
+            } else if (batt > 20) {
+                lv_obj_set_style_bg_color(g_dashboard.bar_batt_fill, lv_color_hex(0xFF7D00), 0);
+                lv_img_set_src(g_dashboard.img_batt_icon, &img_battery_orange);
+            } else {
+                lv_obj_set_style_bg_color(g_dashboard.bar_batt_fill, lv_color_hex(0xFF0000), 0);
+                lv_img_set_src(g_dashboard.img_batt_icon, &img_battery_red);
+            }
 
-                lv_label_set_text_fmt(g_dashboard.label_batt_pct, "%d%%", batt);
-                
-                int volts_int = (int)volts;
-                int volts_dec = (int)(volts * 10) % 10;
-                lv_label_set_text_fmt(g_dashboard.label_batt_volt, "%d.%dV", volts_int, volts_dec);
-                lv_obj_set_width(g_dashboard.bar_batt_fill, (batt * 28) / 100);
+            if (!is_vesc_tool_ble_mode() && !is_vesc_config_write_busy()) {
+                // Read from the telemetry cache — non-blocking, updated at 10 Hz
+                // by vesc_telemetry_task on core 0.
+                const VescTelemetry telem = app::get_vesc_telemetry();
+                if (telem.valid) {
+                    float erpm = telem.erpm;
 
-                if (batt > 50) {
-                    lv_obj_set_style_bg_color(g_dashboard.bar_batt_fill, lv_color_hex(0x00FF90), 0);
-                    lv_img_set_src(g_dashboard.img_batt_icon, &img_battery_green);
-                } else if (batt > 20) {
-                    lv_obj_set_style_bg_color(g_dashboard.bar_batt_fill, lv_color_hex(0xFF7D00), 0);
-                    lv_img_set_src(g_dashboard.img_batt_icon, &img_battery_orange);
-                } else {
-                    lv_obj_set_style_bg_color(g_dashboard.bar_batt_fill, lv_color_hex(0xFF0000), 0);
-                    lv_img_set_src(g_dashboard.img_batt_icon, &img_battery_red);
+                    // Speed = ERPM / (Poles/2) / GearRatio * Circumference * 60 / 1000
+                    float rpm = fabsf(erpm) / (app::kMotorPoles / 2.0f);
+                    float wheel_rpm = rpm / app::kGearRatio;
+                    float circumference_m = (app::kWheelDiameterMm * 3.14159f) / 1000.0f;
+                    float speed_kmh = wheel_rpm * circumference_m * 60.0f / 1000.0f;
+
+                    int speed = (int)speed_kmh;
+                    if (speed < 0) speed = 0;
+                    if (speed > 199) speed = 199;
+                    lv_label_set_text_fmt(g_dashboard.label_speed, "%d", speed);
+
+                    float volts = telem.inp_voltage;
+                    float amps  = telem.avg_input_current;
+                    int power = (int)(volts * amps);
+                    if (power < 0) power = 0;
+
+                    lv_label_set_text_fmt(g_dashboard.label_power_w, "%dW", power);
+                    int amps_int = (int)amps;
+                    int amps_dec = (int)(fabsf(amps) * 10) % 10;
+                    lv_label_set_text_fmt(g_dashboard.label_power_a, "%d.%dA", amps_int, amps_dec);
+
+                    int volts_int = (int)volts;
+                    int volts_dec = (int)(volts * 10) % 10;
+                    lv_label_set_text_fmt(g_dashboard.label_batt_volt, "%d.%dV", volts_int, volts_dec);
+
+                    int motor_temp      = (int)telem.temp_motor;
+                    int controller_temp = (int)telem.temp_mosfet;
+                    lv_label_set_text_fmt(g_dashboard.label_temp_top, "%d" "\xc2\xb0" "C", motor_temp);
+                    lv_label_set_text_fmt(g_dashboard.label_temp_bot, "%d" "\xc2\xb0" "C", controller_temp);
+
+                    if (motor_temp > app::kTempMotorHigh || controller_temp > app::kTempControllerHigh) {
+                        lv_img_set_src(g_dashboard.img_temp_icon, &img_temp_high);
+                    } else if (motor_temp >= app::kTempMotorMedium || controller_temp >= app::kTempControllerMedium) {
+                        lv_img_set_src(g_dashboard.img_temp_icon, &img_temp_medium);
+                    } else {
+                        lv_img_set_src(g_dashboard.img_temp_icon, &img_temp_low);
+                    }
+
+                    int wh = (int)telem.watt_hours;
+                    lv_label_set_text_fmt(g_dashboard.label_wh, "%d Wh", wh);
                 }
-
-                int motor_temp = (int)g_vesc_uart->data.tempMotor;
-                int controller_temp = (int)g_vesc_uart->data.tempMosfet;
-                lv_label_set_text_fmt(g_dashboard.label_temp_top, "%d°C", motor_temp);
-                lv_label_set_text_fmt(g_dashboard.label_temp_bot, "%d°C", controller_temp);
-
-                if (motor_temp > 105 || controller_temp > 70) {
-                    lv_img_set_src(g_dashboard.img_temp_icon, &img_temp_high);
-                } else if (motor_temp >= 80 || controller_temp >= 55) {
-                    lv_img_set_src(g_dashboard.img_temp_icon, &img_temp_medium);
-                } else {
-                    lv_img_set_src(g_dashboard.img_temp_icon, &img_temp_low);
-                }
-
-                int wh = (int)g_vesc_uart->data.wattHours;
-                lv_label_set_text_fmt(g_dashboard.label_wh, "%d Wh", wh);
             }
 
             ++tick;
@@ -1365,7 +1480,11 @@ void create_dashboard_ui(VescUart &uart, HardwareSerial &vesc_serial) {
                 }
                 if (hour > 12) hour = 1;
             }
-            lv_label_set_text_fmt(g_dashboard.label_time, "%02d:%02d AM", hour, minute);
+            if (app::is_speed_limit_enabled()) {
+                lv_label_set_text(g_dashboard.label_time, "04:20 PM");
+            } else {
+                lv_label_set_text_fmt(g_dashboard.label_time, "%02d:%02d AM", hour, minute);
+            }
         },
         50,
         nullptr);

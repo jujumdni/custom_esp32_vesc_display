@@ -15,4 +15,7 @@ bool read_field_weakening_setting(HardwareSerial &serial, float &amps_out);
 // Returns true while a config write transaction is running.
 bool is_vesc_config_write_busy();
 
+// Applies ERPM limits for restricted modes.
+bool apply_erpm_limit(HardwareSerial &serial, float erpm_max, bool persist_to_flash = false);
+
 }  // namespace app

@@ -365,4 +365,32 @@ bool is_vesc_config_write_busy() {
     return g_vesc_cfg_busy;
 }
 
+bool apply_erpm_limit(HardwareSerial &serial, float erpm_max, bool persist_to_flash) {
+    if (is_vesc_config_write_busy()) {
+        return false;
+    }
+
+    BusyGuard guard;
+    drain_serial_rx(serial, 15);
+
+    char set_cmd[96] = {0};
+    snprintf(set_cmd, sizeof(set_cmd), "(conf-set 'l-erpm-max %.1f)", static_cast<double>(erpm_max));
+    if (!send_lisp_repl_cmd(serial, set_cmd)) {
+        return false;
+    }
+    
+    delay(20);
+    float erpm_start = erpm_max * 0.9f;
+    snprintf(set_cmd, sizeof(set_cmd), "(conf-set 'l-erpm-start %.1f)", static_cast<double>(erpm_start));
+    send_lisp_repl_cmd(serial, set_cmd);
+
+    if (persist_to_flash) {
+        delay(20);
+        send_lisp_repl_cmd(serial, "(conf-store)");
+    }
+
+    drain_serial_rx(serial, 50);
+    return true;
+}
+
 }  // namespace app

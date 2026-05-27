@@ -6,22 +6,49 @@ namespace app {
 namespace {
 
 Preferences g_preferences;
-bool g_vesc_tool_ble_mode = false;
+BluetoothMode g_bluetooth_mode = BluetoothMode::VESC_TOOL;
+float g_max_throttle_amps = kDefaultMaxThrottleAmps;
+float g_max_brake_amps    = kDefaultMaxBrakeAmps;
+bool g_speed_limit_enabled = true;
 
 }  // namespace
 
 void init_app_config() {
     g_preferences.begin("app_prefs", false);
-    g_vesc_tool_ble_mode = g_preferences.getBool("ble_vesc_mod", false);
+    
+    uint8_t mode_value = g_preferences.getUChar("ble_mode", static_cast<uint8_t>(BluetoothMode::VESC_TOOL));
+    g_bluetooth_mode = static_cast<BluetoothMode>(mode_value);
+
+    g_max_throttle_amps = g_preferences.getFloat("max_thr_a", kDefaultMaxThrottleAmps);
+    g_max_brake_amps    = g_preferences.getFloat("max_brk_a", kDefaultMaxBrakeAmps);
+    g_speed_limit_enabled = g_preferences.getBool("speed_lim", true);
 }
 
-bool is_vesc_tool_ble_mode() {
-    return g_vesc_tool_ble_mode;
+BluetoothMode get_bluetooth_mode() {
+    return g_bluetooth_mode;
 }
 
-void set_vesc_tool_ble_mode(bool enabled) {
-    g_vesc_tool_ble_mode = enabled;
-    g_preferences.putBool("ble_vesc_mod", g_vesc_tool_ble_mode);
+void set_bluetooth_mode(BluetoothMode mode) {
+    g_bluetooth_mode = mode;
+    g_preferences.putUChar("ble_mode", static_cast<uint8_t>(g_bluetooth_mode));
+}
+
+float get_max_throttle_amps() { return g_max_throttle_amps; }
+void set_max_throttle_amps(float amps) {
+    g_max_throttle_amps = amps;
+    g_preferences.putFloat("max_thr_a", amps);
+}
+
+float get_max_brake_amps() { return g_max_brake_amps; }
+void set_max_brake_amps(float amps) {
+    g_max_brake_amps = amps;
+    g_preferences.putFloat("max_brk_a", amps);
+}
+
+bool is_speed_limit_enabled() { return g_speed_limit_enabled; }
+void set_speed_limit_enabled(bool enabled) {
+    g_speed_limit_enabled = enabled;
+    g_preferences.putBool("speed_lim", enabled);
 }
 
 }  // namespace app

@@ -159,68 +159,80 @@ class NavCallbacks : public NimBLECharacteristicCallbacks {
 }  // namespace
 #endif
 
+// Forward declaration of BMS service setup
+void setup_bms_service();
+
 void setup_ble_services(HardwareSerial &vesc_serial) {
 #ifdef USE_NIMBLE
-    if (is_vesc_tool_ble_mode()) {
+    BluetoothMode current_mode = get_bluetooth_mode();
+    if (current_mode == BluetoothMode::VESC_TOOL) {
         uint8_t mac[6];
         esp_read_mac(mac, ESP_MAC_BT);
         mac[5] ^= 0x01;
         esp_base_mac_addr_set(mac);
-        NimBLEDevice::init("Dash VESC");
-    } else {
-        NimBLEDevice::init("Dash Nav");
+        NimBLEDevice::init(kBleNameVesc);
+    } else if (current_mode == BluetoothMode::BMS_AND_MEDIA) {
+        NimBLEDevice::init(kBleNameNav);
         NimBLEDevice::setMTU(517);
+        NimBLEDevice::setPower(ESP_PWR_LVL_P9);
     }
 
-    NimBLEServer *p_server = NimBLEDevice::createServer();
+    NimBLEServer *p_server = nullptr;
+    p_server = NimBLEDevice::createServer();
     if (!p_server) {
         return;
     }
 
-    if (is_vesc_tool_ble_mode()) {
-        p_server->setCallbacks(new VescServerCallbacks());
-        auto *p_security = new NimBLESecurity();
-        p_security->setAuthenticationMode(ESP_LE_AUTH_BOND);
+    switch (current_mode) {
+        case BluetoothMode::VESC_TOOL: {
+            p_server->setCallbacks(new VescServerCallbacks());
+            auto *p_security = new NimBLESecurity();
+            p_security->setAuthenticationMode(ESP_LE_AUTH_BOND);
 
-        NimBLEService *p_uart_service = p_server->createService("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
-        NimBLECharacteristic *p_uart_rx_char = p_uart_service->createCharacteristic(
-            "6E400002-B5A3-F393-E0A9-E50E24DCCA9E",
-            NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
-        g_uart_tx_characteristic = p_uart_service->createCharacteristic(
-            "6E400003-B5A3-F393-E0A9-E50E24DCCA9E",
-            NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
+            NimBLEService *p_uart_service = p_server->createService("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
+            NimBLECharacteristic *p_uart_rx_char = p_uart_service->createCharacteristic(
+                "6E400002-B5A3-F393-E0A9-E50E24DCCA9E",
+                NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+            g_uart_tx_characteristic = p_uart_service->createCharacteristic(
+                "6E400003-B5A3-F393-E0A9-E50E24DCCA9E",
+                NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
 
-        p_uart_rx_char->setCallbacks(new VescUartCallbacks(vesc_serial));
-        p_uart_service->start();
+            p_uart_rx_char->setCallbacks(new VescUartCallbacks(vesc_serial));
+            p_uart_service->start();
 
-        NimBLEAdvertising *p_advertising = NimBLEDevice::getAdvertising();
-        p_advertising->addServiceUUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
-        p_advertising->start();
-    } else {
-        NimBLEService *p_nav_service = p_server->createService("ec91d7ab-e87c-48d5-adfa-cc4b2951298a");
+            NimBLEAdvertising *p_advertising = NimBLEDevice::getAdvertising();
+            p_advertising->addServiceUUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
+            p_advertising->start();
+            break;
+        }
+        case BluetoothMode::BMS_AND_MEDIA: {
+            NimBLEService *p_nav_service = p_server->createService("ec91d7ab-e87c-48d5-adfa-cc4b2951298a");
 
-        NavCallbacks *p_nav_cb = new NavCallbacks();
-        NimBLECharacteristic *p_nav_set_char = p_nav_service->createCharacteristic(
-            "9d37a346-63d3-4df6-8eee-f0242949f59f",
-            NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
-        p_nav_set_char->setCallbacks(p_nav_cb);
+            NavCallbacks *p_nav_cb = new NavCallbacks();
+            NimBLECharacteristic *p_nav_set_char = p_nav_service->createCharacteristic(
+                "9d37a346-63d3-4df6-8eee-f0242949f59f",
+                NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+            p_nav_set_char->setCallbacks(p_nav_cb);
 
-        NimBLECharacteristic *p_nav_char = p_nav_service->createCharacteristic(
-            "0b11deef-1563-447f-aece-d3dfeb1c1f20",
-            NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
-        p_nav_char->setCallbacks(p_nav_cb);
+            NimBLECharacteristic *p_nav_char = p_nav_service->createCharacteristic(
+                "0b11deef-1563-447f-aece-d3dfeb1c1f20",
+                NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+            p_nav_char->setCallbacks(p_nav_cb);
 
-        NimBLECharacteristic *p_nav_icon_char = p_nav_service->createCharacteristic(
-            "d4d8fcca-16b2-4b8e-8ed5-90137c44a8ad",
-            NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
-        p_nav_icon_char->setCallbacks(p_nav_cb);
+            NimBLECharacteristic *p_nav_icon_char = p_nav_service->createCharacteristic(
+                "d4d8fcca-16b2-4b8e-8ed5-90137c44a8ad",
+                NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+            p_nav_icon_char->setCallbacks(p_nav_cb);
 
-        NimBLECharacteristic *p_nav_speed_char = p_nav_service->createCharacteristic(
-            "98b6073a-5cf3-4e73-b6d3-f8e05fa018a9",
-            NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
-        p_nav_speed_char->setCallbacks(p_nav_cb);
+            NimBLECharacteristic *p_nav_speed_char = p_nav_service->createCharacteristic(
+                "98b6073a-5cf3-4e73-b6d3-f8e05fa018a9",
+                NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+            p_nav_speed_char->setCallbacks(p_nav_cb);
 
-        p_nav_service->start();
+            p_nav_service->start();
+            setup_bms_service();
+            break;
+        }
     }
 #else
     (void)vesc_serial;

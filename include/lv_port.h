@@ -69,11 +69,11 @@ typedef struct {
  */
 #define ESP_LVGL_PORT_INIT_CONFIG() \
     {                               \
-        .task_priority = 4,       \
+        .task_priority = 5,       \
         .task_stack = 12288,       \
-        .task_affinity = -1,      \
-        .task_max_sleep_ms = 500, \
-        .timer_period_ms = 5,     \
+        .task_affinity = 1,       \
+        .task_max_sleep_ms = 10,  \
+        .timer_period_ms = 2,     \
     }
 
 /**
